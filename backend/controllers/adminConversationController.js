@@ -1,5 +1,8 @@
-
 import pool from "../db.js";
+import { createMessage } from "../models/messageModel.js";
+
+const UUID_REGEX =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const FALLBACK_REPLY =
     "Xin lỗi, hệ thống đang bận. Vui lòng thử lại sau.";
@@ -191,6 +194,39 @@ export async function getConversations(req, res, next) {
             data: dataResult.rows
         });
 
+    } catch (error) {
+        next(error);
+    }
+}
+export async function replyToConversation(req, res, next) {
+    try {
+        const { sessionId } = req.params;
+        const { content } = req.body ?? {};
+
+        if (!UUID_REGEX.test(sessionId)) {
+            return res.status(400).json({
+                success: false,
+                message: "Session ID không hợp lệ",
+            });
+        }
+
+        if (typeof content !== "string" || !content.trim()) {
+            return res.status(400).json({
+                success: false,
+                message: "Nội dung tin nhắn không được để trống",
+            });
+        }
+
+        const agentMessage = await createMessage({
+            sessionId,
+            sender: "agent",
+            content: content.trim(),
+        });
+
+        return res.status(201).json({
+            success: true,
+            data: agentMessage,
+        });
     } catch (error) {
         next(error);
     }
