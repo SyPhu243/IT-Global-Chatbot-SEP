@@ -127,7 +127,7 @@ export default function ChatWidget() {
   const [feedbackComment, setFeedbackComment] = useState("");
   const [feedbackSubmitted, setFeedbackSubmitted] = useState(false);
 
- const initChatSession = async (userInfo) => {
+  const initChatSession = async (userInfo) => {
     const savedSessionId = localStorage.getItem("chat_session_id");
 
     // 1. Nếu đã có sessionId trong localStorage -> giữ nguyên và tải lại tin nhắn cũ
@@ -138,17 +138,33 @@ export default function ChatWidget() {
         const oldMessages = histRes.data?.data || histRes.data?.messages || [];
 
         if (oldMessages.length > 0) {
-          const formatted = oldMessages.map((m, idx) => ({
-            id: m.id ?? `${savedSessionId}-${idx}`,
-            sender: m.sender, // "user" hoặc "bot"
-            text: m.content,
-          }));
-          setAiMessages((prev) => [...prev.slice(0, 2), ...formatted]);
-          setHasSentFirstMessage(true);
+          const aiOld = oldMessages
+            .filter((m) => m.sender !== "agent")
+            .map((m, idx) => ({
+              id: m.id ?? `${savedSessionId}-${idx}`,
+              sender: m.sender,
+              text: m.content,
+            }));
+
+          const agentOld = oldMessages
+            .filter((m) => m.sender === "agent")
+            .map((m) => ({
+              id: `agent-${m.id}`,
+              dbId: m.id,
+              sender: "agent",
+              text: m.content,
+            }));
+
+          if (aiOld.length > 0) {
+            setAiMessages((prev) => [...prev.slice(0, 2), ...aiOld]);
+            setHasSentFirstMessage(true);
+          }
+          if (agentOld.length > 0) {
+            setAgentMessages((prev) => [...prev.slice(0, 3), ...agentOld]);
+          }
         }
       } catch (err) {
         console.error("Lỗi tải lịch sử chat:", err);
-        // Chỉ xóa session cũ nếu Backend xác nhận 404 (session không còn trong DB)
         if (err.response?.status === 404) {
           localStorage.removeItem("chat_session_id");
         }
@@ -194,6 +210,39 @@ export default function ChatWidget() {
       messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
   }, [aiMessages, agentMessages, activeTab, isTyping, showFeedback, ratingScore, view, isOpen]);
+
+  // Polling 3 giây khi khách đang mở tab "Chat với nhân viên"
+  useEffect(() => {
+    if (!isOpen || view !== "chat" || activeTab !== "agent" || !sessionId) return;
+
+    const fetchAgentReplies = async () => {
+      try {
+        const res = await axios.get(`/api/sessions/${sessionId}/messages`);
+        const rows = res.data?.data || res.data?.messages || (Array.isArray(res.data) ? res.data : []);
+        const agentReplies = rows.filter((m) => m.sender === "agent");
+        if (agentReplies.length === 0) return;
+
+        setAgentMessages((prev) => {
+          const existingDbIds = new Set(prev.map((m) => m.dbId).filter(Boolean));
+          const newOnes = agentReplies
+            .filter((m) => !existingDbIds.has(m.id))
+            .map((m) => ({
+              id: `agent-${m.id}`,
+              dbId: m.id,
+              sender: "agent",
+              text: m.content,
+            }));
+          return newOnes.length > 0 ? [...prev, ...newOnes] : prev;
+        });
+      } catch (err) {
+        // Bỏ qua lỗi mạng tạm thời khi polling
+      }
+    };
+
+    fetchAgentReplies();
+    const interval = setInterval(fetchAgentReplies, 3000);
+    return () => clearInterval(interval);
+  }, [isOpen, view, activeTab, sessionId]);
 
   useEffect(() => {
     if (hasRated || view !== "chat") return;
@@ -297,7 +346,6 @@ export default function ChatWidget() {
         mode: activeTab, // "ai" hoặc "agent"
       });
 
-      // Phân biệt rõ giữa trả về null (không cần bot rep) và thiếu dữ liệu
       const hasReplyField =
         res.data?.data && Object.prototype.hasOwnProperty.call(res.data.data, "reply");
 
@@ -305,7 +353,6 @@ export default function ChatWidget() {
         ? res.data.data.reply
         : (res.data?.reply ?? "Cảm ơn bạn đã nhắn tin, chúng tôi đã ghi nhận!");
 
-      // Chỉ thêm bong bóng tin nhắn khi replyText có nội dung (khác null/rỗng)
       if (replyText) {
         const botMsg = { id: Date.now() + 1, sender: "bot", text: replyText };
         if (activeTab === "ai") {
@@ -587,17 +634,32 @@ export default function ChatWidget() {
 
               {currentMessages.map((msg) => {
                 const isUser = msg.sender === "user";
+                const isAgent = msg.sender === "agent";
                 return (
                   <div
                     key={msg.id}
                     className="chat-bubble-animate"
                     style={{
                       display: "flex",
-                      justifyContent: isUser ? "flex-end" : "flex-start",
+                      flexDirection: "column",
+                      alignItems: isUser ? "flex-end" : "flex-start",
                       marginBottom: "6px",
                     }}
                   >
-                    <div style={isUser ? styles.userBubble : styles.botBubble}>
+                    {isAgent && (
+                      <span style={{ fontSize: "10px", color: "#15803d", fontWeight: "600", marginBottom: "2px", marginLeft: "4px" }}>
+                        Nhân viên IT-Global
+                      </span>
+                    )}
+                    <div
+                      style={
+                        isUser
+                          ? styles.userBubble
+                          : isAgent
+                          ? { ...styles.botBubble, backgroundColor: "#15803d" }
+                          : styles.botBubble
+                      }
+                    >
                       {msg.text}
                     </div>
                   </div>
@@ -619,7 +681,7 @@ export default function ChatWidget() {
                 <div className="chat-bubble-animate" style={styles.feedbackCard}>
                   {feedbackSubmitted ? (
                     <div style={styles.feedbackThanks}>
-                       Cảm ơn bạn đã đánh giá {ratingScore}/5 sao! IT-Global sẽ không ngừng cải thiện chất lượng dịch vụ.
+                      Cảm ơn bạn đã đánh giá {ratingScore}/5 sao! IT-Global sẽ không ngừng cải thiện chất lượng dịch vụ.
                     </div>
                   ) : (
                     <>

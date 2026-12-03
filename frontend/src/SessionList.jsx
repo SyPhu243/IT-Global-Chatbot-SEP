@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import AdminProfileHeader from "./AdminProfileHeader";
 import { Link, useNavigate } from "react-router-dom";
 
@@ -14,6 +14,11 @@ export default function SessionList() {
   const [isClosingModal, setIsClosingModal] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [filterStatus, setFilterStatus] = useState("ALL");
+
+  // State phục vụ Nhân viên trả lời trực tiếp
+  const [replyText, setReplyText] = useState("");
+  const [sendingReply, setSendingReply] = useState(false);
+  const messagesEndRef = useRef(null);
 
   const getHeaders = () => {
     const token = localStorage.getItem("admin_jwt_token");
@@ -38,7 +43,6 @@ export default function SessionList() {
       const json = await res.json();
       const rawList = Array.isArray(json) ? json : json.data || json.sessions || [];
 
-      // Chuẩn hóa tên trường từ Backend (session_id, total_messages) cho khớp giao diện
       const normalized = rawList.map((item) => ({
         ...item,
         id: item.id || item.session_id,
@@ -61,16 +65,40 @@ export default function SessionList() {
     fetchSessions();
   }, []);
 
+  // Tự động Polling mỗi 3 giây khi đang mở khung chi tiết để nhận tin mới từ khách
+  useEffect(() => {
+    if (!selectedSession) return;
+
+    const interval = setInterval(async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/sessions/${selectedSession.id}/messages`, {
+          headers: getHeaders(),
+        });
+        if (!res.ok) return;
+        const json = await res.json();
+        const msgs = Array.isArray(json) ? json : json.data || json.messages || [];
+        setSessionMessages(msgs);
+      } catch (err) {
+        // Bỏ qua lỗi mạng tạm thời khi polling
+      }
+    }, 3000);
+
+    return () => clearInterval(interval);
+  }, [selectedSession]);
+
+  // Tự động cuộn xuống tin nhắn mới nhất
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [sessionMessages]);
+
   const handleOpenDetail = async (session) => {
     setSelectedSession(session);
-    if (Array.isArray(session.messages) && session.messages.length > 0) {
-      setSessionMessages(session.messages);
-      return;
-    }
-
+    setReplyText("");
     setLoadingMessages(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/sessions/${session.id}/messages`, { headers: getHeaders() });
+      const res = await fetch(`${API_BASE_URL}/sessions/${session.id}/messages`, {
+        headers: getHeaders(),
+      });
       if (!res.ok) throw new Error("Không thể tải lịch sử tin nhắn");
       const json = await res.json();
       const msgs = Array.isArray(json) ? json : json.data || json.messages || [];
@@ -83,11 +111,43 @@ export default function SessionList() {
     }
   };
 
+  const handleSendReply = async (e) => {
+    e.preventDefault();
+    const text = replyText.trim();
+    if (!text || !selectedSession || sendingReply) return;
+
+    try {
+      setSendingReply(true);
+      const res = await fetch(
+        `${API_BASE_URL}/admin/conversations/${selectedSession.id}/reply`,
+        {
+          method: "POST",
+          headers: getHeaders(),
+          body: JSON.stringify({ content: text }),
+        }
+      );
+      if (!res.ok) throw new Error("Không thể gửi tin nhắn phản hồi");
+      const json = await res.json();
+      const newMsg = json.data;
+
+      if (newMsg) {
+        setSessionMessages((prev) => [...prev, newMsg]);
+      }
+      setReplyText("");
+    } catch (err) {
+      console.error("Lỗi handleSendReply:", err);
+      alert("Gửi tin nhắn thất bại! Kiểm tra lại Backend hoặc ràng buộc sender='agent' trong DB.");
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
   const handleCloseModal = () => {
     setIsClosingModal(true);
     setTimeout(() => {
       setSelectedSession(null);
       setSessionMessages([]);
+      setReplyText("");
       setIsClosingModal(false);
     }, 200);
   };
@@ -96,7 +156,8 @@ export default function SessionList() {
     const idStr = String(s.id || "");
     const ipStr = String(s.ipAddress || s.ip_address || "");
     const statusStr = s.status || "Đang hoạt động";
-    const matchSearch = idStr.toLowerCase().includes(searchTerm.toLowerCase()) || ipStr.includes(searchTerm);
+    const matchSearch =
+      idStr.toLowerCase().includes(searchTerm.toLowerCase()) || ipStr.includes(searchTerm);
     const matchStatus = filterStatus === "ALL" || statusStr === filterStatus;
     return matchSearch && matchStatus;
   });
@@ -129,10 +190,10 @@ export default function SessionList() {
 
         <nav style={{ padding: "20px 12px", display: "flex", flexDirection: "column", gap: "6px" }}>
           <Link to="/admin/faq" style={{ display: "flex", alignItems: "center", gap: "12px", padding: "12px 16px", color: "#94a3b8", borderRadius: "10px", textDecoration: "none", fontWeight: "500", fontSize: "14px" }}>
-            <span>❓</span> Quản Lý FAQ 
+            <span>❓</span> Quản Lý FAQ
           </Link>
           <Link to="/admin/sessions" style={{ display: "flex", alignItems: "center", gap: "12px", padding: "12px 16px", backgroundColor: "#2563eb", color: "#fff", borderRadius: "10px", textDecoration: "none", fontWeight: "600", fontSize: "14px" }}>
-            <span>💬</span> Quản Lý Hội Thoại 
+            <span>💬</span> Quản Lý Hội Thoại
           </Link>
         </nav>
 
@@ -149,24 +210,24 @@ export default function SessionList() {
 
       {/* MAIN CONTENT AREA */}
       <main style={{ flex: 1, display: "flex", flexDirection: "column", minWidth: 0 }}>
-      <AdminProfileHeader breadcrumb="Quản Lý Hội Thoại" />
+        <AdminProfileHeader breadcrumb="Quản Lý Hội Thoại" />
 
         <div className="animate-fade-in" style={{ padding: "32px", flex: 1 }}>
           <div style={{ backgroundColor: "#fff", borderRadius: "16px", padding: "24px 28px", boxShadow: "0 4px 20px -2px rgba(0,0,0,0.05)", border: "1px solid #f1f5f9", marginBottom: "24px" }}>
             <h2 style={{ fontSize: "20px", fontWeight: "700", color: "#0f172a", margin: "0 0 6px 0" }}>Danh Sách Hội Thoại Chatbot</h2>
-            <p style={{ margin: 0, fontSize: "14px", color: "#64748b" }}>Theo dõi danh sách các phiên chat thực tế giữa khách hàng và Chatbot/Nhân viên.</p>
+            <p style={{ margin: 0, fontSize: "14px", color: "#64748b" }}>Theo dõi và trả lời trực tiếp các phiên chat giữa khách hàng và Chatbot/Nhân viên.</p>
           </div>
 
           <div style={{ backgroundColor: "#fff", borderRadius: "16px", boxShadow: "0 4px 20px -2px rgba(0,0,0,0.05)", border: "1px solid #f1f5f9", overflow: "hidden" }}>
             <div style={{ padding: "18px 24px", borderBottom: "1px solid #f1f5f9", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <input 
-                type="text" 
-                placeholder="🔍 Tìm theo Session ID hoặc địa chỉ IP..." 
+              <input
+                type="text"
+                placeholder="🔍 Tìm theo Session ID hoặc địa chỉ IP..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 style={{ width: "340px", padding: "10px 16px", borderRadius: "10px", border: "1px solid #cbd5e1", fontSize: "13.5px", outline: "none" }}
               />
-              <select 
+              <select
                 value={filterStatus}
                 onChange={(e) => setFilterStatus(e.target.value)}
                 style={{ padding: "10px 14px", borderRadius: "10px", border: "1px solid #cbd5e1", fontSize: "13.5px", backgroundColor: "#fff", cursor: "pointer" }}
@@ -204,9 +265,9 @@ export default function SessionList() {
                         <td style={{ padding: "16px 24px", color: "#64748b" }}>{session.createdAt || session.created_at || "N/A"}</td>
                         <td style={{ padding: "16px 24px", textAlign: "center", fontWeight: "600" }}>{session.messageCount ?? session.message_count ?? 0}</td>
                         <td style={{ padding: "16px 24px", textAlign: "center" }}>
-                          <span style={{ 
-                            padding: "4px 12px", borderRadius: "20px", fontSize: "12px", fontWeight: "600", 
-                            backgroundColor: statusStr === "Đang hoạt động" ? "#dcfce7" : "#f1f5f9", 
+                          <span style={{
+                            padding: "4px 12px", borderRadius: "20px", fontSize: "12px", fontWeight: "600",
+                            backgroundColor: statusStr === "Đang hoạt động" ? "#dcfce7" : "#f1f5f9",
                             color: statusStr === "Đang hoạt động" ? "#15803d" : "#64748b",
                             border: statusStr === "Đang hoạt động" ? "1px solid #bbf7d0" : "1px solid #e2e8f0"
                           }}>
@@ -215,7 +276,7 @@ export default function SessionList() {
                         </td>
                         <td style={{ padding: "16px 24px", textAlign: "center" }}>
                           <button onClick={() => handleOpenDetail(session)} className="btn-hover" style={{ padding: "8px 16px", backgroundColor: "#2563eb", color: "#fff", border: "none", borderRadius: "8px", cursor: "pointer", fontWeight: "600", fontSize: "13px" }}>
-                            👁️ Xem chi tiết
+                            👁️ Xem & Trả lời
                           </button>
                         </td>
                       </tr>
@@ -230,7 +291,7 @@ export default function SessionList() {
         </div>
       </main>
 
-      {/* DRAWER XEM CHI TIẾT LỊCH SỬ TIN NHẮN */}
+      {/* DRAWER XEM CHI TIẾT & TRẢ LỜI TRỰC TIẾP */}
       {selectedSession && (
         <div className={isClosingModal ? "backdrop-exit" : "backdrop-enter"} style={{ position: "fixed", inset: 0, backgroundColor: "rgba(15, 23, 42, 0.55)", backdropFilter: "blur(4px)", display: "flex", justifyContent: "flex-end", zIndex: 9999 }}>
           <div className={isClosingModal ? "drawer-exit" : "drawer-enter"} style={{ backgroundColor: "#fff", width: "460px", height: "100%", boxShadow: "-10px 0 30px rgba(0,0,0,0.15)", display: "flex", flexDirection: "column" }}>
@@ -242,7 +303,7 @@ export default function SessionList() {
               <button onClick={handleCloseModal} style={{ border: "none", background: "none", fontSize: "20px", color: "#94a3b8", cursor: "pointer" }}>✕</button>
             </div>
 
-            <div style={{ padding: "16px 24px", backgroundColor: "#eff6ff", borderBottom: "1px solid #dbeafe", display: "flex", justifyContent: "space-between", fontSize: "13px" }}>
+            <div style={{ padding: "14px 24px", backgroundColor: "#eff6ff", borderBottom: "1px solid #dbeafe", display: "flex", justifyContent: "space-between", fontSize: "13px" }}>
               <div><strong>IP:</strong> {selectedSession.ipAddress || selectedSession.ip_address || "N/A"}</div>
               <div><strong>Thời gian:</strong> {selectedSession.createdAt || selectedSession.created_at || "N/A"}</div>
             </div>
@@ -253,19 +314,31 @@ export default function SessionList() {
               ) : sessionMessages.length > 0 ? (
                 sessionMessages.map((msg, idx) => {
                   const isUser = msg.sender === "user" || msg.role === "user";
+                  const isAgent = msg.sender === "agent";
+                  const senderLabel = isUser
+                    ? "Khách hàng"
+                    : isAgent
+                    ? "Nhân viên tư vấn"
+                    : "Chatbot AI";
+
                   return (
                     <div key={msg.id || idx} style={{ display: "flex", flexDirection: "column", alignItems: isUser ? "flex-end" : "flex-start" }}>
-                      <span style={{ fontSize: "11px", color: "#94a3b8", marginBottom: "4px" }}>
-                        {isUser ? "Khách hàng" : "Chatbot AI"} • {msg.time || (msg.created_at ? new Date(msg.created_at).toLocaleString("vi-VN") : "")}
+                      <span style={{ fontSize: "11px", color: isAgent ? "#15803d" : "#94a3b8", fontWeight: isAgent ? "600" : "400", marginBottom: "4px" }}>
+                        {senderLabel} • {msg.time || (msg.created_at ? new Date(msg.created_at).toLocaleString("vi-VN") : "")}
                       </span>
-                      <div className="msg-wrap" style={{ 
-                        padding: "10px 16px", 
-                        borderRadius: isUser ? "16px 16px 2px 16px" : "16px 16px 16px 2px", 
-                        backgroundColor: isUser ? "#2563eb" : "#fff", 
-                        color: isUser ? "#fff" : "#1e293b", 
-                        border: isUser ? "none" : "1px solid #e2e8f0",
-                        maxWidth: "85%", fontSize: "13.5px", lineHeight: "1.4"
-                      }}>
+                      <div
+                        className="msg-wrap"
+                        style={{
+                          padding: "10px 16px",
+                          borderRadius: isUser ? "16px 16px 2px 16px" : "16px 16px 16px 2px",
+                          backgroundColor: isUser ? "#2563eb" : isAgent ? "#dcfce7" : "#fff",
+                          color: isUser ? "#fff" : isAgent ? "#14532d" : "#1e293b",
+                          border: isUser ? "none" : isAgent ? "1px solid #86efac" : "1px solid #e2e8f0",
+                          maxWidth: "85%",
+                          fontSize: "13.5px",
+                          lineHeight: "1.4",
+                        }}
+                      >
                         {msg.text || msg.content}
                       </div>
                     </div>
@@ -274,11 +347,52 @@ export default function SessionList() {
               ) : (
                 <div style={{ textAlign: "center", color: "#94a3b8", marginTop: "40px" }}>Chưa có tin nhắn trong phiên này!</div>
               )}
+              <div ref={messagesEndRef} />
             </div>
 
-            <div style={{ padding: "16px 24px", borderTop: "1px solid #e2e8f0", backgroundColor: "#fff", display: "flex", justifyContent: "flex-end" }}>
-              <button onClick={handleCloseModal} style={{ padding: "8px 20px", borderRadius: "8px", border: "1px solid #cbd5e1", backgroundColor: "#fff", color: "#475569", cursor: "pointer", fontWeight: "600" }}>Đóng</button>
-            </div>
+            {/* FORM NHÂN VIÊN TRẢ LỜI TRỰC TIẾP */}
+            <form
+              onSubmit={handleSendReply}
+              style={{
+                padding: "14px 16px",
+                borderTop: "1px solid #e2e8f0",
+                backgroundColor: "#fff",
+                display: "flex",
+                gap: "8px",
+                alignItems: "center",
+              }}
+            >
+              <input
+                type="text"
+                value={replyText}
+                onChange={(e) => setReplyText(e.target.value)}
+                placeholder="Nhập tin nhắn trả lời khách hàng..."
+                style={{
+                  flex: 1,
+                  padding: "10px 14px",
+                  borderRadius: "8px",
+                  border: "1px solid #cbd5e1",
+                  fontSize: "13.5px",
+                  outline: "none",
+                }}
+              />
+              <button
+                type="submit"
+                disabled={sendingReply || !replyText.trim()}
+                style={{
+                  padding: "10px 18px",
+                  borderRadius: "8px",
+                  border: "none",
+                  backgroundColor: sendingReply || !replyText.trim() ? "#94a3b8" : "#2563eb",
+                  color: "#fff",
+                  cursor: sendingReply || !replyText.trim() ? "not-allowed" : "pointer",
+                  fontWeight: "600",
+                  fontSize: "13.5px",
+                }}
+              >
+                {sendingReply ? "Đang gửi..." : "Gửi"}
+              </button>
+            </form>
           </div>
         </div>
       )}
