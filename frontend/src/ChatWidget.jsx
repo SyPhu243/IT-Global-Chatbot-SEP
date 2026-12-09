@@ -611,7 +611,7 @@ export default function ChatWidget() {
                   onClick={() => setActiveTab("ai")}
                   style={{ ...styles.tabPill, color: activeTab === "ai" ? "#FFFFFF" : "#4B5563" }}
                 >
-                  Ai–Chat Corner
+                  Ai–Chat
                 </button>
                 <button
                   onClick={() => setActiveTab("agent")}
