@@ -128,6 +128,51 @@ export default function ChatWidget() {
   const [feedbackSubmitted, setFeedbackSubmitted] = useState(false);
 
   const initChatSession = async (userInfo) => {
+    const savedSessionId = localStorage.getItem("chat_session_id");
+
+    // 1. Nếu đã có sessionId trong localStorage -> giữ nguyên và tải lại tin nhắn cũ
+    if (savedSessionId && UUID_REGEX.test(savedSessionId)) {
+      setSessionId(savedSessionId);
+      try {
+        const histRes = await axios.get(`/api/sessions/${savedSessionId}/messages`);
+        const oldMessages = histRes.data?.data || histRes.data?.messages || [];
+
+        if (oldMessages.length > 0) {
+          const aiOld = oldMessages
+            .filter((m) => m.sender !== "agent")
+            .map((m, idx) => ({
+              id: m.id ?? `${savedSessionId}-${idx}`,
+              sender: m.sender,
+              text: m.content,
+            }));
+
+          const agentOld = oldMessages
+            .filter((m) => m.sender === "agent")
+            .map((m) => ({
+              id: `agent-${m.id}`,
+              dbId: m.id,
+              sender: "agent",
+              text: m.content,
+            }));
+
+          if (aiOld.length > 0) {
+            setAiMessages((prev) => [...prev.slice(0, 2), ...aiOld]);
+            setHasSentFirstMessage(true);
+          }
+          if (agentOld.length > 0) {
+            setAgentMessages((prev) => [...prev.slice(0, 3), ...agentOld]);
+          }
+        }
+      } catch (err) {
+        console.error("Lỗi tải lịch sử chat:", err);
+        if (err.response?.status === 404) {
+          localStorage.removeItem("chat_session_id");
+        }
+      }
+      return;
+    }
+
+    // 2. Chưa có sessionId -> tạo phiên mới trên Backend và lưu vào localStorage
     try {
       const res = await axios.post("/api/sessions", {
         fullName: userInfo?.name || userInfo?.fullName || "Khách hàng",
@@ -135,14 +180,16 @@ export default function ChatWidget() {
         phone: userInfo?.phone || "",
       });
 
-      const serverSessionId = res.data?.sessionId || res.data?.data?.id || res.data?.id;
-      if (serverSessionId && UUID_REGEX.test(serverSessionId)) {
-        setSessionId(serverSessionId);
-      } else {
-        setSessionId(generateUUID());
-      }
+      const serverSessionId =
+        res.data?.sessionId || res.data?.data?.id || res.data?.id || generateUUID();
+
+      localStorage.setItem("chat_session_id", serverSessionId);
+      setSessionId(serverSessionId);
     } catch (err) {
-      setSessionId(generateUUID());
+      console.error("Lỗi tạo session mới:", err);
+      const fallbackId = generateUUID();
+      localStorage.setItem("chat_session_id", fallbackId);
+      setSessionId(fallbackId);
     }
   };
 
@@ -163,6 +210,39 @@ export default function ChatWidget() {
       messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
   }, [aiMessages, agentMessages, activeTab, isTyping, showFeedback, ratingScore, view, isOpen]);
+
+  // Polling 3 giây khi khách đang mở tab "Chat với nhân viên"
+  useEffect(() => {
+    if (!isOpen || view !== "chat" || activeTab !== "agent" || !sessionId) return;
+
+    const fetchAgentReplies = async () => {
+      try {
+        const res = await axios.get(`/api/sessions/${sessionId}/messages`);
+        const rows = res.data?.data || res.data?.messages || (Array.isArray(res.data) ? res.data : []);
+        const agentReplies = rows.filter((m) => m.sender === "agent");
+        if (agentReplies.length === 0) return;
+
+        setAgentMessages((prev) => {
+          const existingDbIds = new Set(prev.map((m) => m.dbId).filter(Boolean));
+          const newOnes = agentReplies
+            .filter((m) => !existingDbIds.has(m.id))
+            .map((m) => ({
+              id: `agent-${m.id}`,
+              dbId: m.id,
+              sender: "agent",
+              text: m.content,
+            }));
+          return newOnes.length > 0 ? [...prev, ...newOnes] : prev;
+        });
+      } catch (err) {
+        // Bỏ qua lỗi mạng tạm thời khi polling
+      }
+    };
+
+    fetchAgentReplies();
+    const interval = setInterval(fetchAgentReplies, 3000);
+    return () => clearInterval(interval);
+  }, [isOpen, view, activeTab, sessionId]);
 
   useEffect(() => {
     if (hasRated || view !== "chat") return;
@@ -237,7 +317,10 @@ export default function ChatWidget() {
   const sendMessage = async (text) => {
     const content = text.trim();
     if (!content) return;
-    setHasSentFirstMessage(true);
+
+    if (activeTab === "ai") {
+      setHasSentFirstMessage(true);
+    }
 
     const userMsg = { id: Date.now(), sender: "user", text: content };
     if (activeTab === "ai") {
@@ -245,8 +328,9 @@ export default function ChatWidget() {
     } else {
       setAgentMessages((prev) => [...prev, userMsg]);
     }
+
     setInputText("");
-    setIsTyping(true);
+    if (activeTab === "ai") setIsTyping(true);
 
     try {
       let validSessionId = sessionId;
@@ -254,21 +338,29 @@ export default function ChatWidget() {
         validSessionId = generateUUID();
         setSessionId(validSessionId);
       }
+      localStorage.setItem("chat_session_id", validSessionId);
 
       const res = await axios.post("/api/chat/message", {
         sessionId: validSessionId,
         message: content,
+        mode: activeTab, // "ai" hoặc "agent"
       });
 
-      const replyText =
-        res.data?.data?.reply ||
-        res.data?.reply ||
-        "Cảm ơn bạn đã nhắn tin, chúng tôi đã ghi nhận!";
+      const hasReplyField =
+        res.data?.data && Object.prototype.hasOwnProperty.call(res.data.data, "reply");
 
-      const botMsg = { id: Date.now() + 1, sender: "bot", text: replyText };
+      const replyText = hasReplyField
+        ? res.data.data.reply
+        : (res.data?.reply ?? "Cảm ơn bạn đã nhắn tin, chúng tôi đã ghi nhận!");
 
-      if (activeTab === "ai") setAiMessages((prev) => [...prev, botMsg]);
-      else setAgentMessages((prev) => [...prev, botMsg]);
+      if (replyText) {
+        const botMsg = { id: Date.now() + 1, sender: "bot", text: replyText };
+        if (activeTab === "ai") {
+          setAiMessages((prev) => [...prev, botMsg]);
+        } else {
+          setAgentMessages((prev) => [...prev, botMsg]);
+        }
+      }
     } catch (err) {
       setTimeout(() => {
         const fallbackMsg = {
@@ -519,7 +611,7 @@ export default function ChatWidget() {
                   onClick={() => setActiveTab("ai")}
                   style={{ ...styles.tabPill, color: activeTab === "ai" ? "#FFFFFF" : "#4B5563" }}
                 >
-                  Ai–Chat Corner
+                  Ai–Chat
                 </button>
                 <button
                   onClick={() => setActiveTab("agent")}
@@ -542,17 +634,32 @@ export default function ChatWidget() {
 
               {currentMessages.map((msg) => {
                 const isUser = msg.sender === "user";
+                const isAgent = msg.sender === "agent";
                 return (
                   <div
                     key={msg.id}
                     className="chat-bubble-animate"
                     style={{
                       display: "flex",
-                      justifyContent: isUser ? "flex-end" : "flex-start",
+                      flexDirection: "column",
+                      alignItems: isUser ? "flex-end" : "flex-start",
                       marginBottom: "6px",
                     }}
                   >
-                    <div style={isUser ? styles.userBubble : styles.botBubble}>
+                    {isAgent && (
+                      <span style={{ fontSize: "10px", color: "#15803d", fontWeight: "600", marginBottom: "2px", marginLeft: "4px" }}>
+                        Nhân viên IT-Global
+                      </span>
+                    )}
+                    <div
+                      style={
+                        isUser
+                          ? styles.userBubble
+                          : isAgent
+                          ? { ...styles.botBubble, backgroundColor: "#15803d" }
+                          : styles.botBubble
+                      }
+                    >
                       {msg.text}
                     </div>
                   </div>
@@ -574,7 +681,7 @@ export default function ChatWidget() {
                 <div className="chat-bubble-animate" style={styles.feedbackCard}>
                   {feedbackSubmitted ? (
                     <div style={styles.feedbackThanks}>
-                       Cảm ơn bạn đã đánh giá {ratingScore}/5 sao! IT-Global sẽ không ngừng cải thiện chất lượng dịch vụ.
+                      Cảm ơn bạn đã đánh giá {ratingScore}/5 sao! IT-Global sẽ không ngừng cải thiện chất lượng dịch vụ.
                     </div>
                   ) : (
                     <>
